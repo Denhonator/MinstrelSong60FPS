@@ -26,15 +26,14 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using UnityEngine;
 using static Il2Cpp.MainGame;
 
-[assembly: MelonInfo(typeof(MSMod), "Minstrel Song Mod", "1.0", "Denhonator")]
+[assembly: MelonInfo(typeof(SaGa60Anim.AnimInterpMod), "SaGa 60FPS Animation Interpolation", "0.1.0", "you")]
 [assembly: MelonGame(null, null)]
 
-namespace MinstrelSong
+namespace SaGa60Anim
 {
-    public class MSMod : MelonMod
+    public class AnimInterpMod : MelonMod
     {
         internal static MelonLogger.Instance Log;
         internal static MelonPreferences_Entry<bool> Enabled;
@@ -60,6 +59,9 @@ namespace MinstrelSong
         static bool prefsReady;
         internal static MelonPreferences_Entry<bool> UseAttachHook;
         internal static MelonPreferences_Entry<bool> DryRun;
+        internal static MelonPreferences_Entry<bool> ScaleFastForward;
+        internal static MelonPreferences_Entry<bool> ScaleBlend;
+        internal static MelonPreferences_Entry<int> TraceCalls;
 
         /// <summary>Creates the preferences once. Called from Prepare() of the patches too, because Harmony may run it before OnInitializeMelon.</summary>
         internal static void EnsurePrefs()
@@ -72,6 +74,9 @@ namespace MinstrelSong
             Verbose = cat.CreateEntry("Verbose", false, "Log per-load statistics, unhandled animtypes and warnings");
             QuatLJump = cat.CreateEntry("QuatLJumpThreshold", 96, "RLQuatL: max per-component byte delta that is still interpolated");
             UseAttachHook = cat.CreateEntry("UseAttachHook", false, "Also hook chrRenderAnim_attachGObj as a catch-all (hot path, normally not needed)");
+            ScaleFastForward = cat.CreateEntry("ScaleFastForward", true, "Double the frame count passed to chrRenderAnim_fastforward (callers pass 30 FPS frames, data is now in half-frame units)");
+            ScaleBlend = cat.CreateEntry("ScaleBlend", true, "Double the blend length (frames) of chrRenderAnim_attachSkeletonShift; traces show it equals the 5th argument of attachGObj");
+            TraceCalls = cat.CreateEntry("TraceCalls", 0, "DIAGNOSTIC: log the arguments of the first N calls to attachGObj / attachSkeletonShift / fastforward (use during a battle)");
             DryRun = cat.CreateEntry("DryRun", false, "DIAGNOSTIC: hooks run and log what they would convert, but NO game data is touched");
             Identity = cat.CreateEntry("Identity", false, "DIAGNOSTIC: replace animSub with an unchanged copy (tests whether swapping the reader alone breaks the game)");
             MaxBlocks = cat.CreateEntry("MaxBlocks", -1, "DIAGNOSTIC: only convert the first N blocks (binary-search a bad block); -1 = all");
@@ -90,41 +95,31 @@ namespace MinstrelSong
             Log.Msg("ready (Enabled=" + Enabled.Value + ", Interpolate=" + Interpolate.Value + ", Identity=" + Identity.Value
                 + ", DryRun=" + DryRun.Value + ", UseAttachHook=" + UseAttachHook.Value + ", MaxBlocks=" + MaxBlocks.Value + ")");
         }
-
-        static MainProg prog = null;
-        public static MainGame main = null;
-        public static MainGame.GLOBAL_WORK gwk = null;
-
-        public override void OnUpdate()
-        {
-            if (prog == null)
-            {
-                prog = GameObject.FindObjectsOfType<MainProg>()[0];
-                MelonLogger.Msg("Found MainProg");
-            }
-            if (main == null && prog != null)
-            {
-                main = HarmonyLib.Traverse.Create(prog).Property("g").GetValue<MainGame>();
-                if (main != null)
-                {
-                    MelonLogger.Msg("Found MainGame");
-                }
-            }
-            if (main != null)
-            {
-                gwk = HarmonyLib.Traverse.Create(main).Property("gwk").GetValue<MainGame.GLOBAL_WORK>();
-            }
-        }
     }
 
     // (ParseLists lives on AnimInterpMod)
     // Hooked methods are not public in the interop assembly, so they are looked up by name.
+    internal static class Trace
+    {
+        static readonly HashSet<string> seen = new HashSet<string>();
+        static int logged;
+        /// <summary>Logs a line only the first time this exact text is seen (so per-frame re-attaches don't flood the log).</summary>
+        public static void Once(string line)
+        {
+            int cap = AnimInterpMod.TraceCalls.Value;
+            if (cap <= 0 || logged >= cap) return;
+            if (!seen.Add(line)) return;
+            logged++;
+            AnimInterpMod.Log.Msg("[trace] " + line);
+        }
+    }
+
     internal static class HookUtil
     {
         public static bool Has(string method)
         {
-            MSMod.EnsurePrefs();
-            if (!MSMod.Enabled.Value) return false;
+            AnimInterpMod.EnsurePrefs();
+            if (!AnimInterpMod.Enabled.Value) return false;
             bool found = AccessTools.Method(typeof(MainGame), method) != null;
             if (!found) MelonLogger.Error("[SaGa60Anim] MainGame." + method + " not found - this hook is disabled");
             return found;
@@ -150,9 +145,76 @@ namespace MinstrelSong
     [HarmonyPatch]
     internal static class AttachGObjPatch                      // catch-all, runs before the animation lookup
     {
-        static bool Prepare() { MSMod.EnsurePrefs(); return MSMod.UseAttachHook.Value && HookUtil.Has("chrRenderAnim_attachGObj"); }
+        static bool Prepare() { AnimInterpMod.EnsurePrefs(); return AnimInterpMod.UseAttachHook.Value && HookUtil.Has("chrRenderAnim_attachGObj"); }
         static MethodBase TargetMethod() { return AccessTools.Method(typeof(MainGame), "chrRenderAnim_attachGObj"); }
         static void Prefix(chrRenderCtrl __0) { AnimLoader.ConvertAll(__0, "chrRenderAnim_attachGObj", true); }
+    }
+
+    [HarmonyPatch]
+    internal static class FastForwardPatch
+    {
+        static int n;
+        static bool Prepare() { AnimInterpMod.EnsurePrefs(); return AnimInterpMod.Enabled.Value && HookUtil.Has("chrRenderAnim_fastforward"); }
+        static MethodBase TargetMethod() { return AccessTools.Method(typeof(MainGame), "chrRenderAnim_fastforward"); }
+        // managed signature: (chrRenderCtrl, int, int, int step)
+        static void Prefix(int __1, int __2, ref int __3)
+        {
+            Trace.Once("fastforward a1=" + __1 + " a2=" + __2 + " step=" + __3 + (AnimInterpMod.ScaleFastForward.Value ? " -> " + (__3 * 2) : ""));
+            if (AnimInterpMod.ScaleFastForward.Value) __3 *= 2;
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class AttachShiftPatch
+    {
+        static int n;
+        static bool Prepare() { AnimInterpMod.EnsurePrefs(); return AnimInterpMod.Enabled.Value && HookUtil.Has("chrRenderAnim_attachSkeletonShift"); }
+        static MethodBase TargetMethod() { return AccessTools.Method(typeof(MainGame), "chrRenderAnim_attachSkeletonShift"); }
+        // managed signature: (chrRenderCtrl, DObj_skeleton, AnimTop, int a3, uint a4, uint a5, int a6)
+        static void Prefix(int __3, uint __4, uint __5, ref int __6)
+        {
+            Trace.Once("attachSkeletonShift a3=" + __3 + " a4=" + __4 + " a5=" + __5 + " a6=" + __6 + (AnimInterpMod.ScaleBlend.Value ? " -> " + (__6 * 2) : ""));
+            if (AnimInterpMod.ScaleBlend.Value) __6 *= 2;
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class AttachTracePatch                    // only installed when TraceCalls > 0
+    {
+        static int n;
+        static bool Prepare() { AnimInterpMod.EnsurePrefs(); return AnimInterpMod.Enabled.Value && AnimInterpMod.TraceCalls.Value > 0 && HookUtil.Has("chrRenderAnim_attachGObj"); }
+        static MethodBase TargetMethod() { return AccessTools.Method(typeof(MainGame), "chrRenderAnim_attachGObj"); }
+        // managed signature: (chrRenderCtrl, int, int, GObj, int, int, uint, uint, int)
+        static void Prefix(int __1, int __2, int __4, int __5, uint __6, uint __7, int __8)
+        {
+            // __1 = animid, __2 = chrid, __4 = flags, __5 = opmode, __6 = speed (16.16, 65536 = 1.0), __7 = per-character value, __8 = slot
+            Trace.Once("attachGObj animid=" + __1 + " chrid=" + __2 + " flags=" + __4 + " opmode=" + __5 + " speed=" + __6 + " a7=" + __7 + " slot=" + __8);
+        }
+    }
+
+    internal static class EndTrace
+    {
+        static int n;
+        public static void Log(string what, uint a, uint b)
+        {
+            if (AnimInterpMod.TraceCalls.Value > 0 && n++ < 400) AnimInterpMod.Log.Msg("[trace] ANIM END " + what + " id=" + a + " allocID=" + b);
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class AnimTermMainTrace
+    {
+        static bool Prepare() { AnimInterpMod.EnsurePrefs(); return AnimInterpMod.Enabled.Value && AnimInterpMod.TraceCalls.Value > 0 && HookUtil.Has("animterm_main"); }
+        static MethodBase TargetMethod() { return AccessTools.Method(typeof(MainGame), "animterm_main"); }
+        static void Prefix(uint __0, uint __1) { EndTrace.Log("animterm_main", __0, __1); }
+    }
+
+    [HarmonyPatch]
+    internal static class AnimTermBattleTrace
+    {
+        static bool Prepare() { AnimInterpMod.EnsurePrefs(); return AnimInterpMod.Enabled.Value && AnimInterpMod.TraceCalls.Value > 0 && HookUtil.Has("animterm_battle"); }
+        static MethodBase TargetMethod() { return AccessTools.Method(typeof(MainGame), "animterm_battle"); }
+        static void Prefix(uint __0, uint __1) { EndTrace.Log("animterm_battle", __0, __1); }
     }
 
     internal static class AnimLoader
@@ -168,10 +230,10 @@ namespace MinstrelSong
         /// <param name="incremental">true for the hot catch-all hook (currently same scan; already-converted entries are skipped cheaply).</param>
         public static void ConvertAll(chrRenderCtrl ctrl, string hook, bool incremental)
         {
-            if (ctrl == null || !MSMod.Enabled.Value) return;
+            if (ctrl == null || !AnimInterpMod.Enabled.Value) return;
             try
             {
-                if (firedHooks.Add(hook)) MSMod.Log.Msg("hook active: " + hook);
+                if (firedHooks.Add(hook)) AnimInterpMod.Log.Msg("hook active: " + hook);
                 var arr = ctrl.animdata;
                 if (arr == null) return;
                 // animdata_cnt (+0x90) is NOT reliable: arcRead_v2 fills the table by index and it stays 0.
@@ -179,7 +241,7 @@ namespace MinstrelSong
                 int cnt = arr.Length;
                 IntPtr key = ctrl.Pointer;
                 int first = 0;
-                if (MSMod.Verbose.Value && scanned.Add(key))
+                if (AnimInterpMod.Verbose.Value && scanned.Add(key))
                 {
                     int nonNull = 0, withSub = 0;
                     for (int i = 0; i < cnt; i++)
@@ -189,7 +251,7 @@ namespace MinstrelSong
                         nonNull++;
                         if (t.animSub != null && t.animSub.Buff != null) withSub++;
                     }
-                    MSMod.Log.Msg("[" + hook + "] ctrl animdata: Length=" + arr.Length + " cnt=" + ctrl.animdata_cnt
+                    AnimInterpMod.Log.Msg("[" + hook + "] ctrl animdata: Length=" + arr.Length + " cnt=" + ctrl.animdata_cnt
                         + " max=" + ctrl.animdata_max + " nonNull=" + nonNull + " withAnimSub=" + withSub);
                 }
                 var st = new ConvertStats();
@@ -202,11 +264,11 @@ namespace MinstrelSong
                     Item it = Prepare(top);
                     if (it != null) items.Add(it);
                 }
-                if (MSMod.DryRun.Value)
+                if (AnimInterpMod.DryRun.Value)
                 {
                     foreach (Item it in items)
                         if (dryRunSeen.Add(it.Top.Pointer))
-                            MSMod.Log.Msg("[DryRun] would convert " + Describe(it.Block));
+                            AnimInterpMod.Log.Msg("[DryRun] would convert " + Describe(it.Block));
                     return;
                 }
                 foreach (Item it in items)
@@ -216,21 +278,22 @@ namespace MinstrelSong
                 }
                 if (st.Blocks > 0 || errors > 0)
                 {
-                    MSMod.Log.Msg("[" + hook + "] converted " + st.Blocks + " anim blocks (" + st.KeysIn + " -> " + st.KeysOut + " keys)"
+                    if (AnimInterpMod.TraceCalls.Value > 0) AnimInterpMod.Log.Msg("[trace] --- loaded " + st.Blocks + " blocks via " + hook + " ---");
+                    AnimInterpMod.Log.Msg("[" + hook + "] converted " + st.Blocks + " anim blocks (" + st.KeysIn + " -> " + st.KeysOut + " keys)"
                         + (fallback > 0 ? ", " + fallback + " with lengths-only fallback" : "")
                         + (errors > 0 ? ", " + errors + " LEFT AT 30 FPS (will play too fast)" : ""));
-                    if (MSMod.Verbose.Value)
+                    if (AnimInterpMod.Verbose.Value)
                     {
-                        foreach (var kv in st.SubsByType) MSMod.Log.Msg("  animtype 0x" + kv.Key.ToString("X") + ": " + kv.Value + " subs");
+                        foreach (var kv in st.SubsByType) AnimInterpMod.Log.Msg("  animtype 0x" + kv.Key.ToString("X") + ": " + kv.Value + " subs");
                         foreach (int t in st.UnhandledTypes)
-                            if (reportedTypes.Add(t)) MSMod.Log.Msg("  animtype 0x" + t.ToString("X") + " copied verbatim (not time keyed / not used by the player)");
-                        foreach (string w in st.Warnings) MSMod.Log.Warning("  " + w);
+                            if (reportedTypes.Add(t)) AnimInterpMod.Log.Msg("  animtype 0x" + t.ToString("X") + " copied verbatim (not time keyed / not used by the player)");
+                        foreach (string w in st.Warnings) AnimInterpMod.Log.Warning("  " + w);
                     }
                 }
             }
             catch (Exception e)
             {
-                MSMod.Log.Error("ConvertAll failed: " + e);
+                AnimInterpMod.Log.Error("ConvertAll failed: " + e);
             }
         }
 
@@ -256,7 +319,7 @@ namespace MinstrelSong
             int size = AnimBlockConverter.Measure(i => Marshal.ReadByte(data, i), off, len);
             if (size < 0)
             {
-                MSMod.Log.Warning("malformed anim block at offset " + off + " (buffer " + len + ")");
+                AnimInterpMod.Log.Warning("malformed anim block at offset " + off + " (buffer " + len + ")");
                 failed.Add(top.Pointer);
                 return null;
             }
@@ -277,19 +340,19 @@ namespace MinstrelSong
             uint chrid = it.Size >= 12 ? BitConverter.ToUInt32(it.Block, 0) : 0;
             uint animid = it.Size >= 12 ? BitConverter.ToUInt32(it.Block, 4) : 0;
             int tailLen = it.Len - (it.Off + it.Size);
-            if (MSMod.LogBlocks.Value)
-                MSMod.Log.Msg("block #" + idx + " off=" + it.Off + " tail=" + tailLen + " " + Describe(it.Block));
+            if (AnimInterpMod.LogBlocks.Value)
+                AnimInterpMod.Log.Msg("block #" + idx + " off=" + it.Off + " tail=" + tailLen + " " + Describe(it.Block));
 
-            bool skip = (MSMod.MaxBlocks.Value >= 0 && idx >= MSMod.MaxBlocks.Value)
-                        || MSMod.SkipAnimIdSet.Contains(animid & 0xFFFFFF) || MSMod.SkipAnimIdSet.Contains(animid);
-            if (!skip && MSMod.SkipTypeSet.Count > 0) skip = ContainsType(it.Block, MSMod.SkipTypeSet);
+            bool skip = (AnimInterpMod.MaxBlocks.Value >= 0 && idx >= AnimInterpMod.MaxBlocks.Value)
+                        || AnimInterpMod.SkipAnimIdSet.Contains(animid & 0xFFFFFF) || AnimInterpMod.SkipAnimIdSet.Contains(animid);
+            if (!skip && AnimInterpMod.SkipTypeSet.Count > 0) skip = ContainsType(it.Block, AnimInterpMod.SkipTypeSet);
             if (skip) { failed.Add(it.Top.Pointer); return 0; }
 
             byte[] conv; bool ok;
-            if (MSMod.Identity.Value) { conv = it.Block; ok = true; }
+            if (AnimInterpMod.Identity.Value) { conv = it.Block; ok = true; }
             else
             {
-                ok = AnimBlockConverter.TryConvert(it.Block, st, MSMod.Interpolate.Value, out conv);
+                ok = AnimBlockConverter.TryConvert(it.Block, st, AnimInterpMod.Interpolate.Value, out conv);
                 if (!ok)
                 {
                     var st2 = new ConvertStats();
@@ -300,7 +363,7 @@ namespace MinstrelSong
             }
             if (!ok)
             {
-                MSMod.Log.Warning("block #" + idx + " (chrid " + chrid + " animid " + animid + ") could not be converted: "
+                AnimInterpMod.Log.Warning("block #" + idx + " (chrid " + chrid + " animid " + animid + ") could not be converted: "
                     + string.Join("; ", st.Warnings.ToArray()));
                 failed.Add(it.Top.Pointer);
                 return -1;
@@ -338,23 +401,28 @@ namespace MinstrelSong
             var sb = new System.Text.StringBuilder();
             if (b.Length < 12) return "short";
             int subnum = b[8] | (b[9] << 8);
-            sb.Append("chrid=" + BitConverter.ToUInt32(b, 0) + " animid=" + BitConverter.ToUInt32(b, 4) + " subs=" + subnum + " bytes=" + b.Length + " [");
-            int pos = 12;
-            for (int i = 0; i < subnum && pos + 12 <= b.Length && i < 12; i++)
+            int pos = 12, maxTotal = 0;
+            var subs = new System.Text.StringBuilder();
+            for (int i = 0; i < subnum && pos + 12 <= b.Length; i++)
             {
                 int type = b[pos], ksz = b[pos + 1], kn = b[pos + 2] | (b[pos + 3] << 8);
-                int maxLen = 0;
+                int maxLen = 0, sum = 0;
+                bool timed = type == 0x9 || type == 0xA || type == 0xB || type == 0x12 || type == 0xE || type == 0xF || type == 0x19 || type == 0x1B || type == 0x22;
                 for (int k = 0; k < kn && ksz >= 2; k++)
                 {
                     int q = pos + 12 + k * ksz;
                     if (q + 2 > b.Length) break;
                     int l = b[q] | (b[q + 1] << 8);
                     if (l > maxLen) maxLen = l;
+                    sum += l;
                 }
-                sb.Append(i > 0 ? " " : "").Append("0x" + type.ToString("X") + "/n" + kn + "/k" + ksz + "/max" + maxLen);
+                if (timed && sum > maxTotal) maxTotal = sum;
+                if (i < 12) subs.Append(i > 0 ? " " : "").Append("0x" + type.ToString("X") + "/n" + kn + "/k" + ksz + "/sum" + sum);
                 pos += 12 + ((ksz != 0 && kn != 0) ? ksz * kn : 0);
             }
-            return sb.Append(subnum > 12 ? " ...]" : "]").ToString();
+            sb.Append("chrid=" + BitConverter.ToUInt32(b, 0) + " animid=" + BitConverter.ToUInt32(b, 4) + " length=" + maxTotal
+                + " frames(30fps) subs=" + subnum + " bytes=" + b.Length + " [" + subs + (subnum > 12 ? " ..." : "") + "]");
+            return sb.ToString();
         }
 
         static bool ContainsType(byte[] b, HashSet<int> types)

@@ -25,14 +25,35 @@ class FPSMod
 {
     public static bool repeat = true;
     public static uint speed = 1;
+    static MainProg prog = null;
+    public static MainGame main = null;
+    public static MainGame.GLOBAL_WORK gwk = null;
     public static void Prefix(MainGame __instance, MethodBase __originalMethod)
     {
         if (!repeat) return;
 
+        if (prog == null)
+        {
+            prog = GameObject.FindObjectsOfType<MainProg>()[0];
+            MelonLogger.Msg("Found MainProg");
+        }
+        if (main == null && prog != null)
+        {
+            main = HarmonyLib.Traverse.Create(prog).Property("g").GetValue<MainGame>();
+            if (main != null)
+            {
+                MelonLogger.Msg("Found MainGame");
+            }
+        }
+        if (main != null)
+        {
+            gwk = HarmonyLib.Traverse.Create(main).Property("gwk").GetValue<MainGame.GLOBAL_WORK>();
+        }
+
         __instance.mGameSpeed = 1;
         HarmonyLib.Traverse.Create(__instance).Property("mGameBtlSpeed").SetValue(__instance.mGameSpeed);
         //HarmonyLib.Traverse.Create(__instance).Field("mGameBtlSpeedSave").SetValue(__instance.mGameSpeed);
-        speed = MSMod.main != null && MSMod.main.IsInBattle() ? (uint)1 : 2;
+        speed = 2;
 
         if (speed > 1)
         {
@@ -53,6 +74,71 @@ class FPSMod
         }
         else
             QualitySettings.vSyncCount = 1;
+    }
+}
+
+[HarmonyLib.HarmonyPatch(typeof(MainGame), "main_loop_mid")]
+class FPSMod3
+{
+    public static bool flip = false;
+    static bool flip2 = false;
+    public static bool Prefix(MainGame __instance)
+    {
+        flip = !flip;
+        if (__instance.mGameSpeed > 1)
+        {
+            flip2 = !flip2;
+            if (flip2)
+                flip = !flip;
+        }
+        bool r = flip || FPSMod.speed != 2 || true;
+
+        if (!r && FPSModEventChk.event_chk != null)
+        {
+            FPSModEventChk.event_chk.Invoke(__instance, new object[] { 1 });
+        }
+
+        return r;
+    }
+}
+
+[HarmonyLib.HarmonyPatch(typeof(MainGame), "event_chk")]
+class FPSModEventChk
+{
+    public static MethodBase event_chk = null;
+    public static void Prefix(MainGame __instance, MethodBase __originalMethod, int type)
+    {
+        event_chk = __originalMethod;
+    }
+}
+
+[HarmonyLib.HarmonyPatch]
+class FPSModBattle
+{
+    static int speedupCounter = 0;
+
+    public static IEnumerable<MethodBase> TargetMethods()
+    {
+        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "battle_loop_mid");
+    }
+
+    public static bool Prefix(MainGame __instance)
+    {
+        FPSMod3.flip = !FPSMod3.flip;
+        if (FPSMod3.flip)
+            speedupCounter = (speedupCounter + 1) % MainGame.GetTimeSpeed();
+        bool r = ((FPSMod3.flip || FPSMod.speed != 2) && speedupCounter == 0);
+        return r;
+    }
+}
+
+[HarmonyLib.HarmonyPatch(typeof(MainGame), "BTL_PHASE_botton_wait")]
+class FPSModBattleState2
+{
+    public static int end = 0;
+    public static void Prefix()
+    {
+        end = 4;
     }
 }
 
@@ -91,7 +177,7 @@ public static class FPSFixSpeed
         //yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "_set_battle_obj_motion_frame_speed", new Type[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool), typeof(int), typeof(float), typeof(int) });
         //yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "main_chrIF_playTexAnimCAIDopmodeSPD", new Type[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(float), typeof(int), typeof(int) });
         //yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "main_chrIF_playTexAnimCAIDopmodeSPD", new Type[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(float), typeof(int), typeof(uint) });
-        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "move_obj_motion_batle_speed");
+        //yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "move_obj_motion_batle_speed");
         yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "_get_obj_speed_ana");
         yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "move_obj_motion_hero_speed");
         yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "move_obj_hero_chk");
