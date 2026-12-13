@@ -1,15 +1,14 @@
 ﻿using Il2Cpp;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using Il2CppInterop.Runtime.Runtime;
+using Il2CppSystem.Runtime.Remoting;
 using MelonLoader;
-using MinstrelSong;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Serialization.Formatters.Binary;
 using UnityEngine;
 using static Il2Cpp.MainGame;
 using static MelonLoader.MelonLogger;
-
 
 [HarmonyLib.HarmonyPatch(typeof(BattleHUDText), "SetText")]
 class FPSMod2
@@ -53,7 +52,7 @@ class FPSMod
         __instance.mGameSpeed = 1;
         HarmonyLib.Traverse.Create(__instance).Property("mGameBtlSpeed").SetValue(__instance.mGameSpeed);
         //HarmonyLib.Traverse.Create(__instance).Field("mGameBtlSpeedSave").SetValue(__instance.mGameSpeed);
-        speed = 2;
+        speed = main != null && main.IsInBattle() ? (uint)1 : 2;
 
         if (speed > 1)
         {
@@ -91,7 +90,7 @@ class FPSMod3
             if (flip2)
                 flip = !flip;
         }
-        bool r = flip || FPSMod.speed != 2 || true;
+        bool r = flip || FPSMod.speed != 2;
 
         if (!r && FPSModEventChk.event_chk != null)
         {
@@ -112,35 +111,59 @@ class FPSModEventChk
     }
 }
 
-[HarmonyLib.HarmonyPatch]
-class FPSModBattle
-{
-    static int speedupCounter = 0;
+//[HarmonyLib.HarmonyPatch]
+//class FPSModBattle
+//{
+//    static int speedupCounter = 0;
 
-    public static IEnumerable<MethodBase> TargetMethods()
-    {
-        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "battle_loop_mid");
-    }
+//    public static IEnumerable<MethodBase> TargetMethods()
+//    {
+//        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "battle_loop_mid");
+//    }
 
-    public static bool Prefix(MainGame __instance)
-    {
-        FPSMod3.flip = !FPSMod3.flip;
-        if (FPSMod3.flip)
-            speedupCounter = (speedupCounter + 1) % MainGame.GetTimeSpeed();
-        bool r = ((FPSMod3.flip || FPSMod.speed != 2) && speedupCounter == 0);
-        return r;
-    }
-}
+//    public static bool Prefix(MainGame __instance)
+//    {
+//        FPSMod3.flip = !FPSMod3.flip;
+//        if (FPSMod3.flip)
+//            speedupCounter = (speedupCounter + 1) % MainGame.GetTimeSpeed();
+//        bool r = ((FPSMod3.flip || FPSMod.speed != 2) && speedupCounter == 0);
+//        return r;
+//    }
+//}
 
-[HarmonyLib.HarmonyPatch(typeof(MainGame), "BTL_PHASE_botton_wait")]
-class FPSModBattleState2
-{
-    public static int end = 0;
-    public static void Prefix()
-    {
-        end = 4;
-    }
-}
+//[HarmonyLib.HarmonyPatch]
+//class FPSModBattle2
+//{
+//    static int speedupCounter = 0;
+
+//    public static IEnumerable<MethodBase> TargetMethods()
+//    {
+//        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "pppCalcBattle");
+//        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "pppPartDead");
+//        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "pppPartCalc");
+//        //yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "pppCalcBattleAfter");
+//        //yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "pppCalcEndCamera");
+//        //yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "_set_act");
+//    }
+
+//    public static bool Prefix(MainGame __instance)
+//    {
+//        if (FPSMod3.flip)
+//            speedupCounter = (speedupCounter + 1) % MainGame.GetTimeSpeed();
+//        bool r = ((FPSMod3.flip || FPSMod.speed != 2) && speedupCounter == 0);
+//        return r;
+//    }
+//}
+
+//[HarmonyLib.HarmonyPatch(typeof(MainGame), "BTL_PHASE_botton_wait")]
+//class FPSModBattleState2
+//{
+//    public static int end = 0;
+//    public static void Prefix()
+//    {
+//        end = 4;
+//    }
+//}
 
 [HarmonyLib.HarmonyPatch]
 class SplashSkip
@@ -189,16 +212,32 @@ public static class FPSFixSpeed
     }
 }
 
+//[HarmonyLib.HarmonyPatch]
+//public static class FPSFixSpeed2
+//{
+//    public static IEnumerable<MethodBase> TargetMethods()
+//    {
+//        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "npc_move_makeup_space");
+//    }
+
+//    public static void Prefix(M_NPC_MOVE_WORK npc)
+//    {
+//        npc.spd /= FPSMod.speed;
+//    }
+//}
+
 [HarmonyLib.HarmonyPatch]
-public static class FPSFixSpeed2
+public static class FPSFixSpeed3
 {
     public static IEnumerable<MethodBase> TargetMethods()
     {
-        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "npc_move_makeup_space");
+        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "chrRenderAnim_calckey");
+        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "chrRenderAnim_calckey_ext");
     }
 
-    public static void Prefix(M_NPC_MOVE_WORK npc)
+    public static void Prefix(ref uint spd)
     {
-        npc.spd /= FPSMod.speed;
+        if(FPSMod.speed > 1)
+            spd /= FPSMod.speed;
     }
 }
