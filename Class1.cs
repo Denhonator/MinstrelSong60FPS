@@ -92,12 +92,76 @@ class FPSMod3
         }
         bool r = flip || FPSMod.speed != 2;
 
-        if (!r && FPSModEventChk.event_chk != null)
+        if (!r && FPSModEventChk.event_chk != null && FPSModMessChk.mess_chk != null)
         {
             FPSModEventChk.event_chk.Invoke(__instance, new object[] { 1 });
+            if(Mess_chkThrottle.counter > 0)
+                FPSModMessChk.mess_chk.Invoke(__instance, new object[] { });
+            Mess_chkThrottle.counter--;
         }
 
         return r;
+    }
+}
+
+[HarmonyLib.HarmonyPatch]
+class Mess_chkThrottle
+{
+    public static int counter = 0;
+    public static IEnumerable<MethodBase> TargetMethods()
+    {
+        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "MESS_code1306");
+    }
+    public static void Prefix(MainGame __instance)
+    {
+        counter = 4;
+    }
+}
+
+[HarmonyLib.HarmonyPatch]
+class FPSMod4
+{
+    public static IEnumerable<MethodBase> TargetMethods()
+    {
+        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "chrRenderAnim_main");
+        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "bg_crossfade");
+        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "update_objwk");
+        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "bg_setup_texture_scroll");
+        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "bg_setup_texture_anime");
+    }
+    public static bool Prefix(MainGame __instance)
+    {
+        bool r = FPSMod3.flip || FPSMod.speed != 2;
+
+        return r;
+    }
+}
+
+[HarmonyLib.HarmonyPatch]
+class FPSModMapInCamera
+{
+    public static IEnumerable<MethodBase> TargetMethods()
+    {
+        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "map_in_camera");
+    }
+    public static bool Prefix(MainGame __instance, int status)
+    {
+        bool r = FPSMod3.flip || FPSMod.speed != 2 || status != 0;
+
+        return r;
+    }
+}
+
+[HarmonyLib.HarmonyPatch]
+class FPSModCam
+{
+    public static IEnumerable<MethodBase> TargetMethods()
+    {
+        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "bg_camera_set_wave");
+    }
+    public static void Prefix(ref float cnt)
+    {
+        cnt /= FPSMod.speed;
     }
 }
 
@@ -108,6 +172,16 @@ class FPSModEventChk
     public static void Prefix(MainGame __instance, MethodBase __originalMethod, int type)
     {
         event_chk = __originalMethod;
+    }
+}
+
+[HarmonyLib.HarmonyPatch(typeof(MainGame), "mess_chk")]
+class FPSModMessChk
+{
+    public static MethodBase mess_chk = null;
+    public static void Prefix(MainGame __instance, MethodBase __originalMethod)
+    {
+        mess_chk = __originalMethod;
     }
 }
 
@@ -226,18 +300,18 @@ public static class FPSFixSpeed
 //    }
 //}
 
-[HarmonyLib.HarmonyPatch]
-public static class FPSFixSpeed3
-{
-    public static IEnumerable<MethodBase> TargetMethods()
-    {
-        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "chrRenderAnim_calckey");
-        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "chrRenderAnim_calckey_ext");
-    }
+//[HarmonyLib.HarmonyPatch]
+//public static class FPSFixSpeed3
+//{
+//    public static IEnumerable<MethodBase> TargetMethods()
+//    {
+//        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "chrRenderAnim_calckey");
+//        yield return HarmonyLib.AccessTools.Method(typeof(MainGame), "chrRenderAnim_calckey_ext");
+//    }
 
-    public static void Prefix(ref uint spd)
-    {
-        if(FPSMod.speed > 1)
-            spd /= FPSMod.speed;
-    }
-}
+//    public static void Prefix(ref uint spd)
+//    {
+//        if(FPSMod.speed > 1)
+//            spd /= FPSMod.speed;
+//    }
+//}
