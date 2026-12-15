@@ -110,7 +110,7 @@ namespace SaGa60Anim
 
         internal static void MaybeLog()
         {
-            if (!LogStats.Value || (Tick % 600) != 0) return;
+            if (!LogStats.Value || (Tick % 30) != 0) return;
             SaGa60Mod.Log.Msg("obj interp: pos blend=" + Pos.Blends + " pass=" + Pos.Passthrough + " snap=" + Pos.Snaps + " maxStep=" + Pos.MaxStep.ToString("F2")
                 + " | rot blend=" + Rot.Blends + " snap=" + Rot.Snaps + " maxStep=" + Rot.MaxStep.ToString("F2"));
         }

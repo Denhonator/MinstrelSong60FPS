@@ -35,7 +35,6 @@ namespace SaGa60Anim
             Log = LoggerInstance;
             EnsurePrefs();
             WorldMapSpeed.Apply();
-            //InputLatch.Install(HarmonyInstance);
             Log.Msg("ready (Enabled=" + Enabled.Value + ")");
         }
     }
